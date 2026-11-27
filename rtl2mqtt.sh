@@ -54,6 +54,8 @@ rtl433_command="rtl_433"
 rtl433_command=$(command -v $rtl433_command) || { cStdErr "$sName: $rtl433_command not found..." ; exit 126 ; }
 rtl433_version=$($rtl433_command -V 2>&1 | awk -- '$2 ~ /version/ { print $3 ; exit }' ) || exit 126
 declare -a rtl433_opts=( -M protocol -M noise:900 -M level -C si )  # generic options in all settings, e.g. -M level
+declare -a rtl433_freqs=()
+declare -a rtl433_rates=()
 # rtl433_opts+=( $([ -r "$HOME/.$sName" ] && tr -c -d '[:alnum:]_. -' < "$HOME/.$sName" ) ) # FIXME: protect from expansion!
 sSensorMatch=".*" # any sensor name to be considered will have to match this regex (to be used during debugging)
 sMeteoRoundTo=0.5 # temperatures will be rounded to this x and humidity to 4*x (but see option -w below)
@@ -69,7 +71,7 @@ blue="mt=01;34" ; purple="mt=01;35" ; cyan="mt=01;36" ; white="mt=01;37"
 declare -i nHopSecs
 declare -i nStatsSec=900
 declare    sSuggSampleRate=250k # default for rtl_433 is 250k
-# declare    sSuggSampleRate=1000k # default for rtl_433 is 250k, FIXME: check 1000k seems to be necessary for 868 MHz....
+# declare    sSuggSampleRate=1024k # default for rtl_433 is 250k, FIXME: check 1000k seems to be necessary for 868 MHz....
 # declare    sSuggSampleRate=1500k # default for rtl_433 is 250k, FIXME: check 1000k seems to be necessary for 868 MHz....
 declare    sSuggSampleModel=auto # -Y auto|classic|minmax
 declare -i nLogPeriodSeconds=$(( 20*60 )) # about every NN minutes (after an reception): log the current status
@@ -847,7 +849,8 @@ cRound() {
 [ -r "$rtl2mqtt_optfile" ] && _moreopts="$(sed -e 's/#.*//'  < "$rtl2mqtt_optfile" | tr -c -d '[:space:][:alnum:]_., -' | uniq )" && dbg "Read _moreopts from $rtl2mqtt_optfile"
 
 [[ " $*" =~ " -v"      ]] && bVerbose=1 && _moreopts=${_moreopts//-v} # -v on command line restarts gathering any -v options
-[[ " $*" =~ \ -F\ [0-9]* ]] && _moreopts=${_moreopts//-F [0-9][0-9][0-9]}  && _moreopts=${_moreopts//-F [0-9][0-9]} # one or more -F on the command line invalidate any other -F options from the config file
+[[ " $*" =~ \ -F\ +[0-9]+ ]] && _moreopts=${_moreopts//-F [0-9][0-9][0-9]}  && _moreopts=${_moreopts//-F [0-9][0-9]} # one or more -F on the command line invalidate any other -F options from the config file
+[[ " $*" =~ \ -s\ +[[:alnum:]]+ ]] && _moreopts=$(printf '%s' "$_moreopts" | tr '\n' ' ' | sed -E 's/(^|[[:space:]])-s[[:space:]]+[[:alnum:]]+/\1/g') # remove any -s options inherited from the config file if one specified on the command line
 # -R -- on command line removes any protocol excludes:
 [[ " $*" =~ " -R --" ]] && { _moreopts=${_moreopts//-R -[0-9][0-9][0-9]} ; _moreopts=${_moreopts//-R -[0-9][0-9]} ; dbg OPTREMV "-R --" ;}
 # -R ++ on command line removes any protocol includes:
@@ -906,7 +909,7 @@ do
     l)  # HELP: set log file or log dir resp.
         dLog=$OPTARG
         ;;
-    f)  # HELP:
+    f)  # HELP: where to read input from (MQTT|file)
         if [[ $OPTARG == "-" || $OPTARG == /dev/stdin ]] ; then
             cStdErr "ERROR: reading input from stdin currently not supported"
             exit 1
@@ -936,17 +939,17 @@ do
         ;;
     F)  # HELP: include frequency for rtl_433 (each -F for approx. 61 seconds)
         if   (( OPTARG == 868 )) ; then
-            rtl433_opts+=(-f 868.3M ${sSuggSampleRate:+-s $sSuggSampleRate} -Y "$sSuggSampleModel") # last tried: -Y minmax, also -Y autolevel -Y squelch   ,  frequency 868... MhZ - -s 1024k
+            rtl433_freqs+=(-f 868.3M  ) # last tried: -Y minmax, also -Y autolevel -Y squelch   ,  frequency 868... MhZ - -s 1024k
         elif (( OPTARG == 915 )) ; then
-            rtl433_opts+=(-f 915M ${sSuggSampleRate:+-s $sSuggSampleRate} -Y "$sSuggSampleModel")
+            rtl433_freqs+=(-f 915M    )
         elif (( OPTARG == 27  )) ; then
-            rtl433_opts+=(-f 27.161M ${sSuggSampleRate:+-s $sSuggSampleRate} -Y "$sSuggSampleModel")
+            rtl433_freqs+=(-f 27.161M )
         elif (( OPTARG == 150 )) ; then
-            rtl433_opts+=(-f 150.0M)
+            rtl433_freqs+=(-f 150.0M)
         elif (( OPTARG == 433 )) ; then
-            rtl433_opts+=(-f 433.91M) #  -s 256k -f 433.92M for frequency 433... MhZ
+            rtl433_freqs+=(-f 433.91M) #  -s 256k -f 433.92M for frequency 433... MhZ
         elif [[ $OPTARG =~ ^[1-9] ]] ; then # if the option start with a number, assume it's a frequency
-            rtl433_opts+=(-f "$OPTARG")
+            rtl433_freqs+=(-f "$OPTARG")
         elif [[ $OPTARG =~ ^http$ ]] ; then
             dbg "INFO" "Interpreting -F http as a -F option to rtl_433"
             rtl433_opts+=(-F "$OPTARG")
@@ -957,6 +960,10 @@ do
         [[ $OPTARG =~ ^[0-9] ]] && basetopic="$sRtlPrefix/$OPTARG"
         nHopSecs=${nHopSecs:-61} # (60/2)+11 or 60+1 or 60+21 or 7, i.e. should be a proper coprime to 60sec
         nStatsSec=$((10*(nHopSecs-1)))
+        ;;
+    s)  # HELP: set suggested rtl_433 sample rate
+        sSuggSampleRate=${OPTARG//[^[:alnum:]]/} # keep only alphanumeric chars
+        rtl433_rates+=( -s "$sSuggSampleRate" )
         ;;
     M)  # HELP: pass option -M xxx to rtl_433
         rtl433_opts+=(-M "$OPTARG")
@@ -1027,9 +1034,6 @@ do
         bAlways=1
         nMinOccurences=1
         ;;
-    s)  # HELP: set suggested rtl_433 sample rate
-        sSuggSampleRate=${OPTARG//[^[:alnum:]]/} # keep only alphanumeric chars
-        ;;
     W)  # HELP: 
         command -v curl > /dev/null || { echo "$sName: curl not installed, but needed for uploading data ..." 1>&2 ; exit 126 ; }
         IFS=',' read -r _company _id _key _sensor _indoor _sensorid <<< "$OPTARG"  # Syntax e.g.: -W <Station-ID>,<-Station-KEY>,Bresser-3CH_1m,{indoor|outdoor}
@@ -1082,8 +1086,9 @@ do
 done
 
 shift $((OPTIND-1))  # Discard all the options previously processed by getopts, any remaining options will be passed to mosquitto_pub further down on
-
-rtl433_opts+=( ${nHopSecs:+-H $nHopSecs -v} ${nStatsSec:+-M stats:1:$nStatsSec} )
+# if $rtl433_rates is empty the use sSuggSampleRate
+[[ -z ${rtl433_rates[0]} && $sSuggSampleRate ]] && rtl433_rates=( -s "$sSuggSampleRate" )
+rtl433_opts+=( ${nHopSecs:+-H $nHopSecs -v} ${nStatsSec:+-M stats:1:$nStatsSec} "${rtl433_freqs[@]}" "${rtl433_rates[@]}" )
 dbg RTL433OPTS "${rtl433_opts[*]}"
 sMeteoRoundTo=$( cMult10 "$sMeteoRoundTo" )
 ((bMoreVerbose)) && for KEY in "${!aMatchIDs[@]}"; do dbg2 WUPLOAD "aMatchIDs[$KEY] = ${aMatchIDs[$KEY]}" ; done
@@ -1442,6 +1447,9 @@ do
         # convert older, former msg type "rtlsdr_set_center_freq 868300000 = 0" to "{"center_frequency":868300000}" (JSON) to be processed further down
         # data="{\"center_frequency\":${BASH_REMATCH[1]},\"BAND\":$(cMapFreqToBand "${BASH_REMATCH[1]}")}"
         data="{\"center_frequency\":${BASH_REMATCH[1]}}"
+    elif [[ $data =~ ^"Sample rate set to ([0-9]+)" ]] ; then
+        # convert msg type "Sample rate set to 2.*" to "{"sample_rate":2.*}" (JSON) to be processed further down
+        data="{\"sample_rate\":${BASH_REMATCH[1]}}"
     elif [[ $data =~ ^[^{] ]] ; then # transform any non-JSON line (= JSON line starting with "{"), e.g. from rtl_433 debugging/error output
         data=${data#\*\*\* } # Remove any leading stars "*** "
         if [[ $bMoreVerbose && $data =~ ^"Allocating " ]] ; then # "Allocating 15 zero-copy buffers"
