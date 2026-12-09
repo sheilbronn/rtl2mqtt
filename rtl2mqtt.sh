@@ -44,7 +44,7 @@ dLog="/var/log/$sMID" # /var/log/rtl2mqtt is default, but will be changed to /tm
 aSignalsOther=( XCPU XFSZ PROF WINCH PWR SYS ) # signals that will be logged, but ignored or treated
 sManufacturer="RTL"
 sHassPrefix="homeassistant"
-sRtlPrefix="rtl"                        # base topic
+sRtlPrefix="rtl"                        # base topic for RTL sensors
 sDateFormat="%Y-%m-%d %H:%M:%S" # format needed for OpenHab 3 Date_Time MQTT items - for others OK, too? - as opposed to ISO8601
 sDateFormat="%Y-%m-%dT%H:%M:%S" # FIXME: test with T for OpenHAB 4
 sStartDate=$(cDate "$sDateFormat") # start date of the script
@@ -80,7 +80,7 @@ declare -i nLastStatusSeconds=90
 declare -i nRestartIfNoSeconds=$(( 2*3600 )) # if no radio event has been received for more than nn seconds, then restart
 declare -i nUnannouncePeriod=3600   # if no reception for nn seconds, unannounce the sensor from HASS # FIXME: currently not working
 declare -i nMinSecondsOther=5 # only at least every nn seconds, reducing flicker such as from motion sensors....
-declare -i nMinSecondsWeather=$(( 90+6*60  )) # only at least every 50+n*60 seconds for unchanged meteo data (temperature, humidity)
+declare -i nMinSecondsWeather=$(( 90+6*60  )) # only at least every 50+n*60 seconds for unchanged meteo data (e.g. temperature, humidity)
 declare -i nTimeStamp=$(cDate %s)-$nLogPeriodMessages # initialize it with a large, sensible assumption....
 declare -i nTimeStampPrev
 declare -i nTimeMinDelta=300
@@ -339,61 +339,65 @@ cMqttState() {	# log the state of the rtl bridge
 # $1: MQTT "base topic" for states of all the sensors(s), e.g. "rtl/433" or "ffmuc"
 # $2: Generic sensor model, e.g. a certain temperature sensor model
 # $3: MQTT "subtopic" for the specific sensor instance,  e.g. ${model}/${ident}. ("..../set" indicates writeability)
-# $4: Text for specific sensor instance and sensor type info, e.g. "(${ident}) Temp"
-# $5: JSON attribute carrying the state
-# $6: sensor "class" (e.g. none, temperature, humidity, battery),
+# $4: Sensor identifier, or an empty string when not applicable
+# $5: sensor type as text, e.g. "Temperature"
+# $6: key of the JSON attribute carrying the state
+# $7: sensor "class" (e.g. none, temperature, humidity, battery),
 #     used in the announcement topic, in the unique id, in the (channel) name, and FOR the icon and the sensor class
 # OpenHab: https://www.openhab.org/addons/bindings/mqtt.homeassistant
 # Home Assistant: https://www.home-assistant.io/docs/mqtt/discovery
 # Examples:
-# cHassAnnounce "$basetopic" "Rtl433 Bridge" "bridge/state"  "(0) SensorCount"   ".sensorcount"   "none"
-# cHassAnnounce "$basetopic" "Rtl433 Bridge" "bridge/state"  "(0) MqttLineCount" ".mqttlinecount" "none"
-# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "(${ident}) Battery" ".battery_ok" "battery"
-# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "(${ident}) Temp"  ".temperature_C" "temperature"
-# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "(${ident}) Humid"  ".humidity"       "humidity"
-# cHassAnnounce "ffmuc" "$ad_devname"  "$node/publi../localcl.." "Readable Name"  ".count"   "$icontype"
+# cHassAnnounce "$basetopic" "Rtl433 Bridge" "bridge/state"  "0" "SensorCount"   ".sensorcount"   "none"
+# cHassAnnounce "$basetopic" "Rtl433 Bridge" "bridge/state"  "0" "MqttLineCount" ".mqttlinecount" "none"
+# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "$ident" "Battery" ".battery_ok" "battery"
+# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "$ident" "Temperature"  ".temperature_C" "temperature"
+# cHassAnnounce "$basetopic" "${model}" "${model}/${ident}" "$ident" "Humidity"  ".humidity" "humidity"
+# cHassAnnounce "ffmuc" "$ad_devname"  "$node/publi../localcl.." "" "Readable Name"  ".count"  "$icontype"
 
 cHassAnnounce() {
-    dbg2 HASS "\$1=$1 \$2=$2 \$3=$3 \$4=$4 \$5=$5 \$6=$6"
+    dbg HASS "\$1=$1 \$2=$2 \$3=$3  \$4=$4  \$5=$5  \$6=$6 \$7=$7"
 	local -
     local _topicpart=${3%/set} # if $3 ends in /set it is settable, but remove /set from state topic
- 	local _devid=${_topicpart##*/} # "$( basename "$_topicpart" )"
-	local _command_topic_str="$( [[ $3 != $_topicpart ]] && printf ",*cmd_t*:*~/set*" )"  # determined by suffix ".../set"
+ 	local _devid=${_topicpart##*/}
+	local _command_topic_str="$( [[ $3 != "$_topicpart" ]] && printf ",*cmd_t*:*~/set*" )"  # determined by suffix ".../set"
 
-    local _dev_class=${6#none} # don't want "none" as string for dev_class
+    local _dev_class=${7#none} # don't want "none" as string for dev_class
 	local _state_class=\: # see https://developers.home-assistant.io/docs/core/entity/sensor/#available-state-classes
-    local _component=sensor # default
-    local _jsonpath="$5" # "${5//value_json.}"
+    local _component=sensor # default component
+    local _jsonpath="$6"
     local _jsonpath_red="${_jsonpath//[^a-zA-Z0-9]/}" # "${_jsonpath//[ \/_-]/}" # cleaned and reduced, needed in unique id's
     # if $2 doesnt start with $_devid, then append it to $2 for better readability, but only if $2 is not empty and not already containing $_devid
     if [[ $2 && $2 == $_devid* ]] ; then
         _devname="$2"
+        dbg HASSPATH1 "\$2=$2   \$devid=$_devid  \$_devname=$_devname"
     else
-        _devname="${2:+$2 }$_devid"
+        _devname="${2:+$2 }($_devid)"
+        dbg HASSPATH2 "\$2=$2   \$devid=$_devid  \$_devname=$_devname"
     fi
-    # local _devname="$2 ${_devid^}"
     local _icon=""  # mdi icons: https://pictogrammers.github.io/@mdi/font/7.3.67
 
-    [[ $4 == START ]] && aHassComponents=() && return 0 # reset them
-    if [[ $4 == LAST  ]] ; then
+    [[ $5 == START ]] && aHassComponents=() && return 0 # reset them
+    if [[ $5 == LAST  ]] ; then
         dbg HASS "Components to be announced: ${aHassComponents[*]}"
         aHassComponents=()
         return 0 # reset them here, too
     fi
 
-    if [[ $_dev_class ]] ; then
-        local _channelname="$_devname ${_dev_class^}" # derived from $6, if given
-    else
-        local _channelname="$_devname $4" # derived from $4
-    fi
+    #if [[ $_dev_class ]] ; then
+    #    local _channelname="$_devname ${_dev_class^}" # derived from $7, if given
+    #else
+    #    local _channelname="$_devname ${4:+($4) }$5" # derived from $4 and $5
+    #fi
+    local _channelname="$_devname ${5:-${_dev_class^}}"
+    
     local _sensortopic="${1:+$1/}$_topicpart"
-	# local *friendly_name*:*${2:+$2 }$4*,
+	# local *friendly_name*:*${2:+$2 }$5*,
     local _unit="" # the presence of some "unit_of_measurement" makes it a Number in OpenHab
 
     # From https://www.home-assistant.io/docs/configuration/templating :
-    # if $5 is not empty and only a word then prepend "value_json." to it
+    # if $6 is not empty and only a word then prepend "value_json." to it
     local _value_template_str=""
-    [[ $_jsonpath =~ ^\.[a-zA-Z_][a-zA-Z0-9_]*$ ]] && _jsonpath="value_json$5"
+    [[ $_jsonpath =~ ^\.[a-zA-Z_][a-zA-Z0-9_]*$ ]] && _jsonpath="value_json$6"
     if [[ $_jsonpath ]] ; then
         if [[ $_jsonpath =~ ^value_json. ]] ; then
             _value_template_str=",*value_template*:*{{ $_jsonpath }}*" #   generated something like: ... "value_template":"{{ value_json.battery_ok }}" ...
@@ -401,13 +405,13 @@ cHassAnnounce() {
             _value_template_str=",*value_template*:*$_jsonpath*" # generated something like: ... "value_template":"{ ... }"
         fi
     fi
-    # other syntax for non-JSON is: local _value_template_str="${5:+,*value_template*:*{{ value|float|round(1) \}\}*}"
+    # other syntax for non-JSON is: local _value_template_str="${6:+,*value_template*:*{{ value|float|round(1) \}\}*}"
 
     # Openhab discovery only allow for these device_class'es:
     # battery, battery_charging, carbon_monoxide, cold, connectivity, door, garage_door, gas, heat, light, lock, moisture, motion,
     # moving, occupancy, opening, plug, power, presence, problem, running, safety, smoke, sound, tamper, update, vibration, window
 
-    local _dev_class="$6"  _payload_on _payload_off _off_delay
+    local _dev_class="$7"  _payload_on _payload_off _off_delay
     case "$_dev_class" in
         temperature*) _icon="thermometer"   ; _unit="°C"        ; _dev_class="temperature" ;; # _unit="\u00b0C"
         dewpoint)   _icon="thermometer"     ; _unit="\u00b0C"   ; _dev_class="temperature" ;;
@@ -443,16 +447,18 @@ cHassAnnounce() {
         power)      _icon="power-socket"    ; _unit="W"     ;;
         energy)     _icon="counter"         ; _unit="kWh"   ; _state_class="total" ;;
         battery|batteryVal)	_icon=""        ; _unit="#"	    ; _dev_class=battery ;;
-        newbattery) _icon="battery-check"   ; _component=binary_sensor ; _dev_class=""      ; _payload_on=1 ;;
-        battery_ok) _icon="" ; _component=binary_sensor ; _dev_class=battery ; _payload_on=0 ; _channelname="$_devname Battery Low" ;;
+        newbattery) _icon="battery-check"   ; _component=binary_sensor ; _dev_class="" ; _payload_on=1 ;;
+        battery_ok) _icon="" ; _component=binary_sensor ; _dev_class=battery ; _payload_on=0 ; _channelname="Battery Low" ;; # name change!
+        sendmode)   _icon="toggle-switch" ; _component=binary_sensor ; _dev_class="" ; _payload_on=1 ;;
         cmd)        _icon="hammer"          ; _component=sensor ; _unit="#"; _state_class="" ; _dev_class=""  ;; # e.g. cmd=62
         # cmd)        _icon="command"       ; _state_class="" ;; # e.g. cmd=62
         raw)        _icon="sensor"          ; _dev_class=""  ;;
         *_pct)      _icon="percent"        ; _unit="%"     ; _dev_class="" ;;
         data)       _icon=""        ; _dev_class=""  ;;
 		none)		_icon="" ; _dev_class="" ;;
-        *)          cLogMore "Notice: special icon and/or unit not defined for '$6'"
+        *)          cLogMore "Notice: special icon and/or unit not defined for '$7'"
     esac
+    _channelname=${_channelname#"$_devname "} # for testing better naming of channels
     [[ $_payload_on ]] && _payload_off=$(( 1 - _payload_on )) # if payload_on is 1, then payload_off is 0, and vice versa
     _icon=${_icon:+,*icon*:*mdi:$_icon*}
     if [[ $_state_class == : ]] ; then
@@ -549,16 +555,17 @@ cAddJsonKeyVal() {  # cAddJsonKeyVal [ -b "beforekey" ] [ -n ] "key" "val" "json
     if [[ ! $_nkey || $_val ]] ; then # don't append the pair if value empty and -n option given !
         [[ $_val =~ ^[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?$ || $_val == null ]] || _val="$S$_val$S" # surround numeric _val by double quotes if not-a-number
         PAIR="$S$_key$S:$_val" # the pair to insert, e.g. "temperature":25 or "temperature":"25"
-        if [[ $_d =~ (.*[{,][[:space:]]*$S$_key$S[[:space:]]*:[[:space:]]*)($S[^\$S]*$S|[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?)(.*)$ ]] ; then
-            : replace val # FIXME: replacing a val not yet fully implemented and tested
-            _d="${BASH_REMATCH[1]}$_val${BASH_REMATCH[4]}${BASH_REMATCH[5]}"
+        
+        if [[ $_d =~ (.*[{,][[:space:]]*"$S""$_key""$S"[[:space:]]*:[[:space:]]*)("$S"([^"$S"\\]|\\.)*"$S"|[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?|null|true|false)([[:space:]]*[,}].*)$ ]] ; then
+            : replace val
+            _d="${BASH_REMATCH[1]}$_val${BASH_REMATCH[7]}"
         elif [[ $_d =~ ^\{[[:space:]]*\}$ ]] ; then
             : insert into empty object
             _d="{$PAIR}"
         elif [[ $_bkey == BEGINNING ]] ; then
             : insert at beginning
             _d="{$PAIR,${_d#\{}"
-        elif [[ $_bkey ]] && [[ $_d =~ (.*[{,])([[:space:]]*$S$_bkey$S[[:space:]]*:.*)$ ]] ; then    #  cHasJsonKey $_bkey
+        elif [[ $_bkey ]] && [[ $_d =~ (.*[{,])([[:space:]]*"$S""$_bkey""$S"[[:space:]]*:.*)$ ]] ; then    #  cHasJsonKey $_bkey
             : insert before key
             _d="${BASH_REMATCH[1]}$PAIR,${BASH_REMATCH[2]}" # FIXME: assuming the JSON wasn't empty
         else
@@ -978,13 +985,13 @@ do
         rtl433_opts+=(-A)
         ;;
     R)  # HELP: include/exclude a protocol from decoding
-        [[ $OPTARG == "++" ]] && { dbg "INFO" "Ignored any protocol includes from config file" ; continue ; }
-        [[ $OPTARG == "--" ]] && { dbg "INFO" "Ignored any protocol excludes from config file" ; continue ; }
+        [[ $OPTARG == "++" ]] && { dbg INFO "Ignored any protocol includes from config file" ; continue ; }
+        [[ $OPTARG == "--" ]] && { dbg INFO "Ignored any protocol excludes from config file" ; continue ; }
         rtl433_opts+=(-R "$OPTARG")
-        if [[ $OPTARG =~ ^[0-9-] ]] ; then
-            [[ ${OPTARG:0:1} != "-" ]] && dbg "WARNING" "Are you sure you didn't want to exclude protocol $OPTARG?!"
-        else
+        if [[ ${OPTARG:0:1} =~ [+-] && $OPTARG =~ ^[+-][0-9]+ ]] ; then
             aExcludes+=("$OPTARG")
+        else
+            [[ ${OPTARG:0:1} != "-" ]] && dbg WARNING "Are you sure you didn't want to exclude protocol $OPTARG?!"
         fi
         ;;
     Y)  # HELP: pass option -Y xxx to rtl_433
@@ -1160,8 +1167,8 @@ cEchoIfNotDuplicate() {
  }
 
 if ((bAnnounceHass && bMoreVerbose)) ; then
-    cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/log  "LogMessage"  ""  none
-    cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/notannounced  "NotAnnounced"  ""  none
+    cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/log ""  "Log Message"  ""  none
+    cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/notannounced ""  "NotAnnounced"  ""  none
 fi
 
 _info="*host*:*$sHostname*,*version*:*$rtl433_version*,*tuner*:*$sdr_tuner*,*freq*:$sdr_freq,*additional_rtl433_opts*:*${rtl433_opts[*]}*,*logto*:*$dLog ($sDoLog)*,*rewrite*:*${bRewrite:-no}${bRewriteMore:-no}*,*nMinOccurences*:$nMinOccurences,*nMinSecondsWeather*:$nMinSecondsWeather,*nMinSecondsOther*:$nMinSecondsOther,*sMeteoRoundTo*:$sMeteoRoundTo"
@@ -1289,15 +1296,15 @@ else
         cMqttLog "{*event*:*debug*,*host*:*$sHostname*,*message*:*rtl_433 start: $_msg*}"
 
         if (( bAnnounceHass )) ; then
-            ## cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "TestVal" .mcheck mcheck
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "START"          .IGNORE  START    &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "AnnouncedCount" .announceds counter &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "Last Announced Sensor" .lastannounced none &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "SensorCount"    .sensors    counter   &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "MqttLineCount"  .mqttlines  counter  &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "ReadingsCount"  .receiveds  counter  &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "Start date"     .startdate  clock    &&
-            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "LAST"           .IGNORE  LAST    &&
+            ## cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "TestVal" .mcheck mcheck
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "START"          .IGNORE  START    &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "Announced Sensors Count" .announceds counter &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "Last Announced Sensor" .lastannounced none &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "Sensors Count"    .sensors    counter   &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "MqttLines Count"  .mqttlines  counter  &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "Readings Count"  .receiveds  counter  &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "Start date"     .startdate  clock    &&
+            cHassAnnounce "$sRtlPrefix" "Rtl433 Bridge" bridge/state "" "LAST"           .IGNORE  LAST    &&
             nRC=$?
             (( nRC != 0 )) && echo "ERROR: HASS Announcements failed with rc=$nRC" 1>&2
             sleep 1
@@ -1432,12 +1439,18 @@ do
     _beginPid="" # support debugging/counting/optimizing number of processes started in within the loop
 
     nLoops+=1
-    # dbg DATAM1 "$data"
+    dbg2 DATAM1 "$data"
     # convert  msg type "SDR: Tuned to 868.300MHz." to "{"center_frequency":868300000}" (JSON) to be processed further down
-    if [[ $data =~ xxx.:.\"Tuned.to.([0-9]*\.[0-9]*)MHz\.\" ]] ; then
-        # matches:  {"time" : "2023-10-12 22:38:16", "src" : "SDR", "lvl" : 5, "msg" : "Tuned to 433.910MHz."}
+    if [[ $data =~ :.\"Tuned.to.([0-9.]+)MHz(, sampling at ([0-9]+))? ]] ; then
+        # matches: {"time" : "2026-11-28 12:11:12", "src" : "SDR", "lvl" : 5, "msg" : "Tuned to 433.910MHz, sampling at 250000 S/s."}
+        # However: ", sampling at 250000 S/s." is new in rtl433 and therefor must be optional.
         # data="{\"center_frequency\":${BASH_REMATCH[1]},\"BAND\":$(cMapFreqToBand "${BASH_REMATCH[1]}")}"
-        data="{\"center_frequency\":${BASH_REMATCH[1]}}"
+        if [[ -n ${BASH_REMATCH[3]} ]] ; then
+            data="{\"center_frequency\":${BASH_REMATCH[1]},\"sample_rate\":${BASH_REMATCH[3]}}"
+        else
+            data="{\"center_frequency\":${BASH_REMATCH[1]}}"
+        fi
+        dbg2 TUNE "$data"
     elif [[ $data =~ ^SDR:.Tuned.to.([0-9]*\.[0-9]*)MHz ]] ; then
         # SDR: Tuned to 868.300MHz.   # .... older, former variant of log message
         # convert  msg type "SDR: Tuned to 868.300MHz." to "{"center_frequency":868300000}" (JSON) to be processed further down
@@ -1466,6 +1479,7 @@ do
         dbg EMPTYLINE.
         continue # skip empty lines quietly and early
     fi
+    # dbg2 DATAM2 "$data"
     # cPidDelta 0ED
     if cHasJsonKey center_frequency || cHasJsonKey src ; then
         data=${data//\" : /\":}  # beautify a bit, i.e. removing extra spaces
@@ -1492,10 +1506,11 @@ do
         nLastTuneMessage=$(cDate %s) # introduce a delay from 0 to to 1 second for reducing race conditions after a freq hop
         continue
     fi
-    ifVerbose && [[ $datacopy != "$data" ]] && echo "==========================================" && datacopy=$data
     if ifVerbose ; then
+        [[ $datacopy != "$data" ]] && { printf '=%.0s' {1..42}; printf '\n'; } && datacopy=$data
         # output it nicely, either as formatted JSON or colored with GREPC
         jq -c . <<< "$data" 1>/dev/null 2>&1 && jq -c . <<< "$data" || GREP_COLORS=$green GREPC ':[^,}]*' <<< "${data// : /:}"
+        # ((bMoreVerbose)) && cMqttStarred raw "${data//\"/*}"
     fi
     data=${data//\" : /\":} # remove any space around (hopefully JSON-like) colons
     nReceivedCount+=1
@@ -1680,6 +1695,8 @@ do
         _battok=$(             cExtractJsonVal -p battery_ok)
         _bHasBatteryOK=$( [[ $_battok =~ ^[01]$ ]] && e1 ) # 0=LOW;1=HIGH/OK from https://triq.org/rtl_433/DATA_FORMAT.html#common-device-data
         _bHasBatteryOKVal=$( [[ $_battok =~ ^[01]\\.[0-9]+$ ]] && e1 ) # or some value in between
+        _sendmode=$(           cExtractJsonVal -p sendmode)
+        _bHasSendmode=$( [[ $_sendmode =~ ^[01]$ ]] && e1 )
         _bHasBatteryV=$(  [[ $(cExtractJsonVal -n battery_V)  ]] && e1 ) # voltage, also battery_mV
         _bHasPower1=$(    [[ $(cExtractJsonVal -n power1_W)   ]] && e1 ) # power in W, also power_mW
         _bHasPower2=$(    [[ $(cExtractJsonVal -n power2_W)   ]] && e1 ) # power in W, also power_mW
@@ -1827,59 +1844,60 @@ do
             : Checking for announcement types - For now, only the following certain types of sensors are announced: "$vTemperature,$vHumidity,$_sHasRain,$vPressure_kPa,$_bHasCmd,$_bHasRaw,$_bHasData,$_bHasCode,$_bHasButton,$_bHasButton01,$_bHasButtonN,$_bHasButtonR,$_bHasDipSwitch,$_bHasCounter,$_bHasControl,$_bHasParts25,$_bHasParts10,$_sHasPct"
             if (( ${#vTemperature} || ${#_sHasRain} || _bHasWindMaxMs || _bHasWindAvgKmh || _bHasWindAvgMs || ${#vPressure_kPa} ||
                         _bHasCmd || _bHasCommand || _bHasRaw || _bHasValue || _bHasData ||_bHasCode || _bHasButton || _bHasButton01 || _bHasButtonN || _bHasButtonR || _bHasDipSwitch ||
-                        _bHasPower1 || _bHasPower2 || _bHasPower3 || _bHasEnergy || _bHasButtonCode ||
+                        _bHasPower1 || _bHasPower2 || _bHasPower3 || _bHasEnergy || _bHasButtonCode || _bHasSendmode ||
                         _bHasCounter || _bHasControl || _bHasParts25 || _bHasParts10 || ${#_sHasPct} )) ; then
                 [[ $protocol    ]] && _name=${aProtocols["$protocol"]:-$model} || _name=$model # fallback
                 # if the sensor has any one of the above attributes, announce all the attributes it has ...:
                 # see also https://github.com/merbanan/rtl_433/blob/master/docs/DATA_FORMAT.md
                 _modeln="${model:-GenericDevice} ${sBand}Mhz" # for the MQTT topic
-                [[ $vTemperature ]]  && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Temp"  ".temperature"   temperature # ".temperature|float|round(1)"
+                [[ $vTemperature ]]  && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Temperature"  ".temperature"   temperature # ".temperature|float|round(1)"
                 [[ $vHumidity    ]]  && {
-                    cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Humid"  ".humidity"  humidity
+                    cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Humidity"  ".humidity"  humidity
                 }
                 if [[ $vTemperature  && $vHumidity && $bRewrite ]] || cHasJsonKey "dewpoint" ; then # announce (possibly calculated) dewpoint, too
-                    cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Dewpoint"  ".dewpoint"   dewpoint
+                    cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Dewpoint"  ".dewpoint"   dewpoint
                 fi
-                cHasJsonKey setpoint_C && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }TempTarget" .setpoint_C   setpoint
-                (( ${#_sHasRain} ))   && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }RainMM"        .$_sHasRain   $_sHasRain
-                (( _bHasWindAvgKmh )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }WindAvgKmh"  .wind_avg_km_h wind_avg_km_h
-                (( _bHasWindAvgMs  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }WindAvgMs"   .wind_avg_m_s wind_avg_m_s
-                (( _bHasWindMaxMs  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }WindMaxMs"   .wind_max_m_s wind_max_m_s
-                (( _bHasWindDirDeg )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }WindDirDeg"  .wind_dir_deg wind_dir_deg
-                (( _bHasUVI        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }UV Index"    .uvi          uvi
-                [[ $vPressure_kPa  ]] && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }PressureKPa" .pressure_kPa pressure_kPa
-                (( _bHasBatteryOK  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }BatteryOK"   .battery_ok   battery_ok # https://triq.org/rtl_433/DATA_FORMAT.html#common-device-data
-                ((_bHasBatteryOKVal)) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Battery Percentage"   .battery_ok    batteryVal
-                (( _bHasBatteryV   )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Battery Voltage"   .battery_V    voltage
-                (( _bHasCmd        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Cmd"       .cmd      cmd
-                (( _bHasRaw        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Raw"       .raw      raw
-                (( _bHasPower1     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Power1"    .power1_W  power
-                (( _bHasPower2     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Power2"    .power2_W  power
-                (( _bHasPower3     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Power3"    .power3_W  power
-                (( _bHasEnergy     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Energy"    .energy_kWh energy
-                (( _bHasButtonCode )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }ButtonCode" .button_code  buttonCode
-                (( _bHasButtonStr  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }ButtonStr" "{% if value_json.button_str == 'Start' %}1{% else %}0{% endif %}" buttonStr
-                (( _bHasCommand    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Command"   .command  command
-                (( _bHasValue      )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Value"     .value    value
-                (( _bHasData       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Data"      .data     data
-                (( _bHasRssi && bMoreVerbose)) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }RSSI"  .rssi   signal_strength # "value_json.rssi|float|round(2)"
-                (( _bHasCounter    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Counter"   .counter   counter
-                (( _bHasParts25    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Fine Parts"  .pm2_5_ug_m3 density25
-                (( _bHasParts10    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Coarse Parts" .estimated_pm10_0_ug_m3 density10
-                (( _bHasCode       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Code"       .code     code
-                (( _bHasButton     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Button"     .button   button
-                (( _bHasButton01   )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Button01"   .button   button01
-                (( _bHasButtonN    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }ButtonN"    .buttonN  buttonCode
-                (( _bHasButtonR    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }ButtonR"    .buttonr  button
-                (( _bHasDipSwitch  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }DipSwitch"  .dipswitch   dipswitch
-                (( _bHasNewBattery )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }NewBattery" .newbattery newbattery
-                (( _bHasZone       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Zone"       .zone    zone
-                (( _bHasUnit       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Unit"       .unit    unit
-                (( _bHasLearn      )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Learn"      .learn   learn
-                (( _bHasChannel    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Channel"    .channel channel
-                (( _bHasControl    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Control"    .control control
-                [[ $_sHasPct ]]       && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }${_sHasPct}" ".$_sHasPct" "$_sHasPct"
-                #   [[ $sBand ]]  && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "${ident:+($ident) }Freq"     ".FREQ" frequency
+                cHasJsonKey setpoint_C && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "TempTarget" .setpoint_C   setpoint
+                (( ${#_sHasRain} ))   && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "RainMM"        .$_sHasRain   $_sHasRain
+                (( _bHasWindAvgKmh )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "WindAvgKmh"  .wind_avg_km_h wind_avg_km_h
+                (( _bHasWindAvgMs  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "WindAvgMs"   .wind_avg_m_s wind_avg_m_s
+                (( _bHasWindMaxMs  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "WindMaxMs"   .wind_max_m_s wind_max_m_s
+                (( _bHasWindDirDeg )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "WindDirDeg"  .wind_dir_deg wind_dir_deg
+                (( _bHasUVI        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "UV Index"    .uvi          uvi
+                [[ $vPressure_kPa  ]] && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "PressureKPa" .pressure_kPa pressure_kPa
+                (( _bHasBatteryOK  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "BatteryOK"   .battery_ok   battery_ok # https://triq.org/rtl_433/DATA_FORMAT.html#common-device-data
+                (( _bHasSendmode   )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Manual Mode" .sendmode sendmode
+                ((_bHasBatteryOKVal)) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Battery Percentage"   .battery_ok    batteryVal
+                (( _bHasBatteryV   )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Battery Voltage"   .battery_V    voltage
+                (( _bHasCmd        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Cmd"       .cmd      cmd
+                (( _bHasRaw        )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Raw"       .raw      raw
+                (( _bHasPower1     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Power1"    .power1_W  power
+                (( _bHasPower2     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Power2"    .power2_W  power
+                (( _bHasPower3     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Power3"    .power3_W  power
+                (( _bHasEnergy     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Energy"    .energy_kWh energy
+                (( _bHasButtonCode )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "ButtonCode" .button_code  buttonCode
+                (( _bHasButtonStr  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "ButtonStr" "{% if value_json.button_str == 'Start' %}1{% else %}0{% endif %}" buttonStr
+                (( _bHasCommand    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Command"   .command  command
+                (( _bHasValue      )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Value"     .value    value
+                (( _bHasData       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Data"      .data     data
+                (( _bHasRssi && bMoreVerbose)) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "RSSI"  .rssi   signal_strength # "value_json.rssi|float|round(2)"
+                (( _bHasCounter    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Counter"   .counter   counter
+                (( _bHasParts25    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Fine Parts"  .pm2_5_ug_m3 density25
+                (( _bHasParts10    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Coarse Parts" .estimated_pm10_0_ug_m3 density10
+                (( _bHasCode       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Code"       .code     code
+                (( _bHasButton     )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Button"     .button   button
+                (( _bHasButton01   )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Button01"   .button   button01
+                (( _bHasButtonN    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "ButtonN"    .buttonN  buttonCode
+                (( _bHasButtonR    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "ButtonR"    .buttonr  button
+                (( _bHasDipSwitch  )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "DipSwitch"  .dipswitch   dipswitch
+                (( _bHasNewBattery )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "NewBattery" .newbattery newbattery
+                (( _bHasZone       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Zone"       .zone    zone
+                (( _bHasUnit       )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Unit"       .unit    unit
+                (( _bHasLearn      )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Learn"      .learn   learn
+                (( _bHasChannel    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Channel"    .channel channel
+                (( _bHasControl    )) && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Control"    .control control
+                [[ $_sHasPct ]]       && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "${_sHasPct}" ".$_sHasPct" "$_sHasPct"
+                #   [[ $sBand ]]  && cHassAnnounce "$basetopic" "${_modeln}" "$topicext" "$ident" "Freq"     ".FREQ" frequency
                 if cMqttLog "{*event*:*debug*,*message*:*MQTT announce: $model_ident ($_name)*,*announced_count*:$((nAnnouncedCount+1))}" ; then
                     nAnnouncedCount+=1
                     cLogFile "" "announced=$nAnnouncedCount: $model_ident ($_name)"
