@@ -549,16 +549,16 @@ cAddJsonKeyVal() {  # cAddJsonKeyVal [ -b "beforekey" ] [ -n ] "key" "val" "json
     if [[ ! $_nkey || $_val ]] ; then # don't append the pair if value empty and -n option given !
         [[ $_val =~ ^[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?$ || $_val == null ]] || _val="$S$_val$S" # surround numeric _val by double quotes if not-a-number
         PAIR="$S$_key$S:$_val" # the pair to insert, e.g. "temperature":25 or "temperature":"25"
-        if [[ $_d =~ (.*[{,][[:space:]]*$S$_key$S[[:space:]]*:[[:space:]]*)($S[^\$S]*$S|[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?)(.*)$ ]] ; then
-            : replace val # FIXME: replacing a val not yet fully implemented and tested
-            _d="${BASH_REMATCH[1]}$_val${BASH_REMATCH[4]}${BASH_REMATCH[5]}"
+        if [[ $_d =~ (.*[{,][[:space:]]*"$S""$_key""$S"[[:space:]]*:[[:space:]]*)("$S"([^"$S"\\]|\\.)*"$S"|[+-]?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?|null|true|false)([[:space:]]*[,}].*)$ ]] ; then
+            : replace val
+            _d="${BASH_REMATCH[1]}$_val${BASH_REMATCH[7]}"
         elif [[ $_d =~ ^\{[[:space:]]*\}$ ]] ; then
             : insert into empty object
             _d="{$PAIR}"
         elif [[ $_bkey == BEGINNING ]] ; then
             : insert at beginning
             _d="{$PAIR,${_d#\{}"
-        elif [[ $_bkey ]] && [[ $_d =~ (.*[{,])([[:space:]]*$S$_bkey$S[[:space:]]*:.*)$ ]] ; then    #  cHasJsonKey $_bkey
+        elif [[ $_bkey ]] && [[ $_d =~ (.*[{,])([[:space:]]*"$S""$_bkey""$S"[[:space:]]*:.*)$ ]] ; then    #  cHasJsonKey $_bkey
             : insert before key
             _d="${BASH_REMATCH[1]}$PAIR,${BASH_REMATCH[2]}" # FIXME: assuming the JSON wasn't empty
         else
